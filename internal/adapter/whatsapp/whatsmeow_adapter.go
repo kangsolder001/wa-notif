@@ -5,8 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -19,7 +17,6 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 	waLog "go.mau.fi/whatsmeow/util/log"
 	"google.golang.org/protobuf/proto"
-	_ "modernc.org/sqlite"
 
 	"wa-notif/internal/domain/entity"
 	"wa-notif/internal/domain/repository"
@@ -43,31 +40,18 @@ type WhatsmeowAdapter struct {
 	reconnectPaused atomic.Bool
 }
 
-func NewWhatsmeowAdapter(dbPath string, rateLimitSeconds float64, logLevel string) (*WhatsmeowAdapter, error) {
-	// Ensure directory exists
-	dir := filepath.Dir(dbPath)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return nil, fmt.Errorf("failed to create storage directory %s: %w", dir, err)
-	}
-
+// NewWhatsmeowAdapter memakai db SQLite yang sudah dibuka (lihat package
+// storage); db yang sama juga menyimpan tabel wn_*.
+func NewWhatsmeowAdapter(db *sql.DB, rateLimitSeconds float64, logLevel string) (*WhatsmeowAdapter, error) {
 	wlog := waLog.Stdout("Whatsmeow", logLevel, true)
-
-	// Open SQLite using pure-Go driver
-	dsn := fmt.Sprintf("file:%s?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)", dbPath)
-	db, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		return nil, fmt.Errorf("failed to open sqlite database: %w", err)
-	}
 
 	container := sqlstore.NewWithDB(db, "sqlite3", wlog)
 	if err := container.Upgrade(context.Background()); err != nil {
-		_ = container.Close()
 		return nil, fmt.Errorf("failed to upgrade sqlite schema: %w", err)
 	}
 
 	deviceStore, err := container.GetFirstDevice(context.Background())
 	if err != nil {
-		_ = container.Close()
 		return nil, fmt.Errorf("failed to get whatsapp device store: %w", err)
 	}
 
@@ -190,6 +174,14 @@ func (a *WhatsmeowAdapter) TryConnect() error {
 // Berhenti mencoba bila sesi dicabut (logout) atau diambil alih instance lain.
 func (a *WhatsmeowAdapter) RunReconnectLoop(ctx context.Context) {
 	superviseConnection(ctx, a, defaultReconnectConfig, a.logger)
+}
+
+// DeviceJID: JID device yang sudah pairing, atau "" bila belum.
+func (a *WhatsmeowAdapter) DeviceJID() string {
+	if a.client.Store.ID == nil {
+		return ""
+	}
+	return a.client.Store.ID.String()
 }
 
 func (a *WhatsmeowAdapter) Disconnect() {

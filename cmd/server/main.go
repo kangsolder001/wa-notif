@@ -16,6 +16,7 @@ import (
 	httpAdapter "wa-notif/internal/adapter/http"
 	"wa-notif/internal/adapter/http/handler"
 	"wa-notif/internal/adapter/http/middleware"
+	"wa-notif/internal/adapter/storage"
 	"wa-notif/internal/adapter/whatsapp"
 	"wa-notif/internal/usecase"
 	"wa-notif/pkg/logger"
@@ -42,15 +43,45 @@ func main() {
 		"db_path", cfg.WhatsApp.SessionDBPath,
 	)
 
-	// 3. Initialize WhatsApp Adapter (Whatsmeow)
+	// 3. Open shared SQLite (sesi whatsmeow + tabel klien wn_*)
+	db, err := storage.Open(cfg.WhatsApp.SessionDBPath)
+	if err != nil {
+		log.Error("Failed to open database", "error", err)
+		os.Exit(1)
+	}
+	defer db.Close()
+	if err := storage.Migrate(context.Background(), db); err != nil {
+		log.Error("Failed to migrate database", "error", err)
+		os.Exit(1)
+	}
+
+	// Initialize WhatsApp Adapter (Whatsmeow)
 	waAdapter, err := whatsapp.NewWhatsmeowAdapter(
-		cfg.WhatsApp.SessionDBPath,
+		db,
 		cfg.WhatsApp.RateLimitSeconds,
 		cfg.Log.Level,
 	)
 	if err != nil {
 		log.Error("Failed to initialize WhatsApp adapter", "error", err)
 		os.Exit(1)
+	}
+
+	// Migrasi instalasi satu sesi menjadi klien "default"
+	bootstrapUC := usecase.NewBootstrapUseCase(storage.NewClientRepo(db), storage.NewTokenRepo(db))
+	boot, err := bootstrapUC.EnsureDefaultClient(context.Background(), usecase.LegacyConfig{
+		BearerToken:      cfg.Auth.BearerToken,
+		DefaultRecipient: cfg.WhatsApp.DefaultRecipient,
+		DeviceJID:        waAdapter.DeviceJID(),
+	})
+	if err != nil {
+		log.Error("Failed to bootstrap default client", "error", err)
+		os.Exit(1)
+	}
+	if boot.CreatedDefault {
+		log.Info("Migrated single-session install to client \"default\"", "imported_bearer_token", boot.ImportedToken)
+	}
+	if boot.LegacyTokenIgnored {
+		log.Warn("auth.bearer_token in config is not an active token and is ignored; tokens are managed in the database after the first migration")
 	}
 
 	// 4. Start WhatsApp background connection
