@@ -63,6 +63,7 @@ func main() {
 		log.Error("Failed to initialize WhatsApp session manager", "error", err)
 		os.Exit(1)
 	}
+	sessions.EnableImageSaving(cfg.WhatsApp.ImageSaveDir, cfg.WhatsApp.ImageAllowedSenders)
 	firstDevice, err := sessions.FirstDeviceJID(context.Background())
 	if err != nil {
 		log.Error("Failed to read stored WhatsApp devices", "error", err)

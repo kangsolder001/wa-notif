@@ -53,6 +53,10 @@ type WhatsmeowAdapter struct {
 	// reconnectPaused dipasang setelah StreamReplaced (sesi diambil alih
 	// instance lain) agar loop sambung ulang tidak saling rebut dengannya.
 	reconnectPaused atomic.Bool
+
+	// images: fitur simpan gambar (/saveimage); hanya dipasang di sesi
+	// default (nomor service), nil di sesi klien lain.
+	images *imageCollector
 }
 
 // newWhatsmeowAdapter membuat sesi untuk device yang diberikan (device
@@ -100,6 +104,9 @@ func (a *WhatsmeowAdapter) handleEvent(evt interface{}) {
 		}
 
 	case *events.Message:
+		// Perintah /help, /saveimage, /saveimagedone dan gambar (sesi default saja)
+		a.handleIncomingMessage(v)
+		// Perintah multi-klien (#…)
 		if a.hooks.OnCommand != nil {
 			if msg, ok := a.toCommand(v); ok {
 				go a.hooks.OnCommand(msg)

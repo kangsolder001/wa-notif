@@ -27,6 +27,10 @@ type SessionManager struct {
 	onExpired func(clientID string)
 	onCommand func(clientID string, msg entity.IncomingMessage)
 
+	// Fitur simpan gambar (/saveimage) untuk sesi default
+	imageDir     string
+	imageAllowed []string
+
 	mu       sync.RWMutex
 	ctx      context.Context // induk loop sambung ulang; diisi Start
 	sessions map[string]*managedSession
@@ -56,6 +60,12 @@ func NewSessionManager(db *sql.DB, rateLimitSeconds float64, logLevel string) (*
 // OnPaired dipanggil setelah pairing QR berhasil untuk sesi klien.
 // Pasang sebelum Start.
 func (m *SessionManager) OnPaired(fn func(clientID, jid string)) { m.onPaired = fn }
+
+// EnableImageSaving memasang fitur simpan gambar (/help, /saveimage,
+// /saveimagedone) di sesi klien default (nomor service). Pasang sebelum Start.
+func (m *SessionManager) EnableImageSaving(dir string, allowedSenders []string) {
+	m.imageDir, m.imageAllowed = dir, allowedSenders
+}
 
 // OnPairingExpired dipanggil bila QR/kode pairing sesi klien habis.
 func (m *SessionManager) OnPairingExpired(fn func(clientID string)) { m.onExpired = fn }
@@ -131,6 +141,9 @@ func (m *SessionManager) deviceFor(ctx context.Context, c *entity.Client) (*stor
 // hanya dilakukan bila sesi klien saat ini adalah expect (false bila tidak).
 func (m *SessionManager) open(clientID string, device *store.Device, expect *WhatsmeowAdapter) (*WhatsmeowAdapter, bool) {
 	a := newWhatsmeowAdapter(device, m.rateLimit, m.log.Sub(clientID), adapterHooks{})
+	if clientID == entity.DefaultClientID && m.imageDir != "" {
+		a.images = newImageCollector(m.imageDir, m.imageAllowed)
+	}
 	a.hooks = adapterHooks{
 		OnPaired: func(jid string) {
 			if m.onPaired != nil {

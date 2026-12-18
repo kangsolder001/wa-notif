@@ -97,3 +97,24 @@ func TestSessionManager_NoOpenAfterShutdown(t *testing.T) {
 		t.Fatal("reset during shutdown must not open a new session")
 	}
 }
+
+func TestSessionManager_ImageSavingOnlyOnDefault(t *testing.T) {
+	m := newTestManager(t)
+	m.EnableImageSaving(t.TempDir(), nil)
+
+	def, _ := m.open(entity.DefaultClientID, m.container.NewDevice(), nil)
+	other, _ := m.open("simrs", m.container.NewDevice(), nil)
+	if def.images == nil {
+		t.Fatal("default session must have image saving")
+	}
+	if other.images != nil {
+		t.Fatal("client sessions must not have image saving (would answer /help to anyone)")
+	}
+
+	// Sesi default yang diganti (logout → device baru) tetap punya fitur gambar.
+	m.reset(entity.DefaultClientID, def)
+	gw, _ := m.Session(entity.DefaultClientID)
+	if gw.(*WhatsmeowAdapter).images == nil {
+		t.Fatal("image saving lost after default session reset")
+	}
+}
