@@ -2,6 +2,7 @@ package entity
 
 import (
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -18,9 +19,22 @@ type Client struct {
 	ID               string
 	Name             string
 	JID              string // device JID whatsmeow (AD-JID); kosong bila belum pairing
+	Phone            string // nomor yang didaftarkan admin (angka saja); kosong untuk klien default
 	DefaultRecipient string
 	CreatedAt        time.Time
 	DeletedAt        *time.Time
+}
+
+// PhoneNumber: nomor klien, dari JID bila sudah pairing, selain itu dari Phone.
+func (c *Client) PhoneNumber() string {
+	if c.JID != "" {
+		user := c.JID
+		if i := strings.IndexAny(user, ":@"); i >= 0 {
+			user = user[:i]
+		}
+		return user
+	}
+	return c.Phone
 }
 
 // APIToken adalah bearer token milik klien. Yang disimpan hanya hash-nya.

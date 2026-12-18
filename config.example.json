@@ -4,7 +4,8 @@
     "port": 3030
   },
   "auth": {
-    "bearer_token": "your-secret-bearer-token"
+    "bearer_token": "your-secret-bearer-token",
+    "admin_numbers": ["6281234567890"]
   },
   "whatsapp": {
     "default_recipient": "6281234567890",

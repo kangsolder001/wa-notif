@@ -32,6 +32,7 @@ func (g *fakeGateway) SendMedia(context.Context, *entity.Message) (string, error
 	return "", nil
 }
 func (g *fakeGateway) Logout(context.Context) error { return nil }
+func (g *fakeGateway) OwnJID() string               { return "" }
 
 type fakeSessions map[string]*fakeGateway
 

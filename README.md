@@ -77,7 +77,8 @@ Konfigurasi disimpan dalam format JSON:
     "port": 3030
   },
   "auth": {
-    "bearer_token": "your-secret-bearer-token"
+    "bearer_token": "your-secret-bearer-token",
+    "admin_numbers": ["6281234567890"]
   },
   "whatsapp": {
     "default_recipient": "6281234567890",
@@ -97,7 +98,30 @@ Service mendukung banyak klien (lihat `docs/design/multi-session.md`); tiap klie
 
 - Saat pertama kali start, instalasi lama dimigrasi menjadi klien `default`: device yang sudah pairing, `whatsapp.default_recipient`, dan `auth.bearer_token` (diimpor sebagai token tanpa kedaluwarsa). Klien lama tetap memakai token yang sama tanpa perubahan.
 - Setelah migrasi, `auth.bearer_token` **tidak dibaca lagi**: mengubahnya di config tidak berpengaruh (ada peringatan di log). `whatsapp.default_recipient` tetap disamakan ke klien `default` di setiap start.
-- Tidak ada lagi mode tanpa token: bila `bearer_token` kosong saat migrasi, request API ditolak `401`.
+- Tidak ada lagi mode tanpa token. Bila `bearer_token` kosong saat migrasi, token klien `default` dibuat dan dikirim ke chat diri sendiri nomor service setelah pairing QR.
+- `auth.admin_numbers`: nomor yang boleh mengirim perintah admin ke nomor service. Nomor service sendiri selalu admin lewat chat ke diri sendiri.
+
+### Perintah WhatsApp
+
+Perintah berupa pesan teks yang diawali `#`. Pesan yang lebih tua dari 5 menit (mis. terkirim saat service mati) diabaikan, dan pesan dari nomor yang bukan admin ke nomor service tidak dibalas.
+
+**Admin** (nomor service di chat ke diri sendiri, atau nomor di `admin_numbers` yang mengirim ke nomor service):
+
+| Perintah | Fungsi |
+| :--- | :--- |
+| `#daftar <nomor> <nama>` | Daftarkan klien; **kode pairing** dikirim ke nomor itu. Pemilik membuka WhatsApp → Perangkat tertaut → Tautkan perangkat → *Tautkan dengan nomor telepon* dan memasukkan kode (berlaku ±2 menit). Setelah tertaut, token API dikirim ke chat diri sendiri nomor itu. |
+| `#klien` | Daftar klien: id, nama, nomor, status sesi |
+| `#hapus <id>` | Logout sesi klien, cabut semua tokennya, hapus klien |
+| `#help` | Daftar perintah |
+
+**Pemilik nomor klien** (chat ke diri sendiri, termasuk nomor service):
+
+| Perintah | Fungsi |
+| :--- | :--- |
+| `#status` | Status sesi dan token aktif (kedaluwarsa, terakhir dipakai) |
+| `#token baru` | Buat token baru. Token lama **tetap berlaku 24 jam**; 1 jam sebelum nonaktif ada pengingat bila token lama masih dipakai. |
+| `#cabut lama` | Nonaktifkan semua token kecuali yang terbaru, saat itu juga (bila token bocor) |
+| `#help` | Daftar perintah |
 
 ---
 

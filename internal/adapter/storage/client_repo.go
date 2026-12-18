@@ -24,7 +24,7 @@ func nullString(s string) sql.NullString {
 	return sql.NullString{String: s, Valid: s != ""}
 }
 
-const clientColumns = `id, name, jid, default_recipient, created_at, deleted_at`
+const clientColumns = `id, name, jid, phone, default_recipient, created_at, deleted_at`
 
 func scanClient(row interface{ Scan(...any) error }) (*entity.Client, error) {
 	var (
@@ -33,7 +33,7 @@ func scanClient(row interface{ Scan(...any) error }) (*entity.Client, error) {
 		createdAt int64
 		deletedAt sql.NullInt64
 	)
-	if err := row.Scan(&c.ID, &c.Name, &jid, &c.DefaultRecipient, &createdAt, &deletedAt); err != nil {
+	if err := row.Scan(&c.ID, &c.Name, &jid, &c.Phone, &c.DefaultRecipient, &createdAt, &deletedAt); err != nil {
 		return nil, err
 	}
 	c.JID = jid.String
@@ -47,8 +47,8 @@ func (r *ClientRepo) Create(ctx context.Context, c *entity.Client) error {
 		c.CreatedAt = time.Now()
 	}
 	_, err := r.db.ExecContext(ctx,
-		`INSERT INTO wn_clients (id, name, jid, default_recipient, created_at) VALUES (?, ?, ?, ?, ?)`,
-		c.ID, c.Name, nullString(c.JID), c.DefaultRecipient, toMillis(c.CreatedAt))
+		`INSERT INTO wn_clients (id, name, jid, phone, default_recipient, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		c.ID, c.Name, nullString(c.JID), c.Phone, c.DefaultRecipient, toMillis(c.CreatedAt))
 	if err != nil {
 		return fmt.Errorf("create client %s: %w", c.ID, err)
 	}
@@ -95,6 +95,16 @@ func (r *ClientRepo) UpdateJID(ctx context.Context, id, jid string) error {
 
 func (r *ClientRepo) UpdateDefaultRecipient(ctx context.Context, id, recipient string) error {
 	return r.updateOne(ctx, `UPDATE wn_clients SET default_recipient = ? WHERE id = ? AND deleted_at IS NULL`, recipient, id)
+}
+
+func (r *ClientRepo) SoftDelete(ctx context.Context, id string, at time.Time) error {
+	return r.updateOne(ctx, `UPDATE wn_clients SET deleted_at = ?, jid = NULL WHERE id = ? AND deleted_at IS NULL`, toMillis(at), id)
+}
+
+func (r *ClientRepo) IDTaken(ctx context.Context, id string) (bool, error) {
+	var n int
+	err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM wn_clients WHERE id = ?`, id).Scan(&n)
+	return n > 0, err
 }
 
 func (r *ClientRepo) updateOne(ctx context.Context, query string, args ...any) error {
@@ -189,6 +199,41 @@ func (r *TokenRepo) RevokeOthers(ctx context.Context, clientID string, keepID in
 	_, err := r.db.ExecContext(ctx,
 		`UPDATE wn_tokens SET revoked_at = ? WHERE client_id = ? AND id <> ? AND revoked_at IS NULL`,
 		toMillis(now), clientID, keepID)
+	return err
+}
+
+func (r *TokenRepo) RevokeAll(ctx context.Context, clientID string, now time.Time) error {
+	_, err := r.db.ExecContext(ctx,
+		`UPDATE wn_tokens SET revoked_at = ? WHERE client_id = ? AND revoked_at IS NULL`, toMillis(now), clientID)
+	return err
+}
+
+func (r *TokenRepo) ListNeedingReminder(ctx context.Context, now time.Time, within time.Duration, usedSince time.Time) ([]*entity.APIToken, error) {
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT `+tokenColumns+` FROM wn_tokens
+		 WHERE revoked_at IS NULL AND reminded_at IS NULL
+		   AND expires_at > ? AND expires_at <= ?
+		   AND last_used_at >= ?
+		 ORDER BY expires_at, id`,
+		toMillis(now), toMillis(now.Add(within)), toMillis(usedSince))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []*entity.APIToken
+	for rows.Next() {
+		t, err := scanToken(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+func (r *TokenRepo) MarkReminded(ctx context.Context, id int64, at time.Time) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE wn_tokens SET reminded_at = ? WHERE id = ?`, toMillis(at), id)
 	return err
 }
 

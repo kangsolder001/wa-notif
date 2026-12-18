@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -31,6 +32,10 @@ type adapterHooks struct {
 	// OnLoggedOut: device dicabut (dari HP atau lewat Logout). Device store
 	// sudah dihapus whatsmeow, jadi sesi perlu device baru untuk pairing ulang.
 	OnLoggedOut func()
+	// OnPairingTimeout: QR/kode pairing habis sebelum ada yang menautkan.
+	OnPairingTimeout func()
+	// OnCommand: pesan teks diawali "#" (bukan grup) yang pengirimnya jelas.
+	OnCommand func(msg entity.IncomingMessage)
 }
 
 // WhatsmeowAdapter adalah satu sesi WhatsApp (satu device).
@@ -94,6 +99,13 @@ func (a *WhatsmeowAdapter) handleEvent(evt interface{}) {
 			go a.hooks.OnLoggedOut()
 		}
 
+	case *events.Message:
+		if a.hooks.OnCommand != nil {
+			if msg, ok := a.toCommand(v); ok {
+				go a.hooks.OnCommand(msg)
+			}
+		}
+
 	case *events.StreamReplaced:
 		a.qrMu.Lock()
 		a.status = entity.StatusDisconnected
@@ -142,6 +154,9 @@ func (a *WhatsmeowAdapter) Connect(ctx context.Context) error {
 					a.status = entity.StatusDisconnected
 					a.qrMu.Unlock()
 					a.logger.Warnf("QR pairing timed out.")
+					if a.hooks.OnPairingTimeout != nil {
+						go a.hooks.OnPairingTimeout()
+					}
 				}
 			}
 		}()
@@ -181,6 +196,138 @@ func (a *WhatsmeowAdapter) TryConnect() error {
 // Berhenti mencoba bila sesi dicabut (logout) atau diambil alih instance lain.
 func (a *WhatsmeowAdapter) RunReconnectLoop(ctx context.Context) {
 	superviseConnection(ctx, a, defaultReconnectConfig, a.logger)
+}
+
+// StartPhonePairing memulai pairing "Tautkan dengan nomor telepon" untuk
+// device yang belum pairing dan mengembalikan kode (mis. "ABCD-EFGH").
+// Kode berlaku selama koneksi pairing hidup (±160 detik); setelah itu
+// OnPairingTimeout dipanggil.
+func (a *WhatsmeowAdapter) StartPhonePairing(ctx context.Context, phone string) (string, error) {
+	if a.client.Store.ID != nil {
+		return "", errors.New("session is already paired")
+	}
+
+	qrChan, err := a.client.GetQRChannel(context.Background())
+	if err != nil {
+		return "", fmt.Errorf("failed to start pairing: %w", err)
+	}
+	if err := a.client.Connect(); err != nil {
+		return "", fmt.Errorf("failed to connect for pairing: %w", err)
+	}
+
+	// PairPhone baru boleh dipanggil setelah koneksi siap, ditandai item
+	// pertama dari QR channel.
+	ready := make(chan struct{})
+	var readyOnce sync.Once
+	go func() {
+		defer readyOnce.Do(func() { close(ready) })
+		for evt := range qrChan {
+			switch evt.Event {
+			case "code":
+				readyOnce.Do(func() { close(ready) })
+				a.qrMu.Lock()
+				a.status = entity.StatusPairing
+				a.qrMu.Unlock()
+			case "success":
+				a.logger.Infof("Phone-number pairing successful")
+			case "timeout":
+				a.qrMu.Lock()
+				a.status = entity.StatusDisconnected
+				a.qrMu.Unlock()
+				a.logger.Warnf("Phone-number pairing timed out")
+				if a.hooks.OnPairingTimeout != nil {
+					go a.hooks.OnPairingTimeout()
+				}
+			default:
+				a.logger.Warnf("Phone-number pairing ended: %s (%v)", evt.Event, evt.Error)
+			}
+		}
+	}()
+
+	select {
+	case <-ready:
+	case <-time.After(20 * time.Second):
+		a.client.Disconnect()
+		return "", errors.New("timed out waiting for pairing connection")
+	case <-ctx.Done():
+		a.client.Disconnect()
+		return "", ctx.Err()
+	}
+
+	code, err := a.client.PairPhone(ctx, phone, true, whatsmeow.PairClientChrome, "Chrome (Linux)")
+	if err != nil {
+		a.client.Disconnect()
+		return "", fmt.Errorf("failed to request pairing code: %w", err)
+	}
+	return code, nil
+}
+
+// OwnJID: JID nomor sesi ini tanpa device, atau "" bila belum pairing.
+func (a *WhatsmeowAdapter) OwnJID() string {
+	if a.client.Store.ID == nil {
+		return ""
+	}
+	return a.client.Store.ID.ToNonAD().String()
+}
+
+// toCommand menyaring pesan masuk menjadi kandidat perintah: teks diawali
+// "#", bukan grup/broadcast, dan pengirimnya bisa dipastikan.
+func (a *WhatsmeowAdapter) toCommand(v *events.Message) (entity.IncomingMessage, bool) {
+	info := v.Info
+	if info.IsGroup || info.Chat.Server == types.BroadcastServer || v.Message == nil {
+		return entity.IncomingMessage{}, false
+	}
+	text := v.Message.GetConversation()
+	if text == "" {
+		text = v.Message.GetExtendedTextMessage().GetText()
+	}
+	text = strings.TrimSpace(text)
+	if !strings.HasPrefix(text, "#") {
+		return entity.IncomingMessage{}, false
+	}
+
+	own := a.client.Store.ID
+	if own == nil {
+		return entity.IncomingMessage{}, false
+	}
+	msg := entity.IncomingMessage{Text: text, Timestamp: info.Timestamp}
+
+	if info.IsFromMe {
+		// Hanya chat ke diri sendiri; pesan pemilik ke orang lain bukan perintah.
+		ownLID := a.client.Store.LID
+		if info.Chat.User != own.User && (ownLID.IsEmpty() || info.Chat.User != ownLID.User) {
+			return entity.IncomingMessage{}, false
+		}
+		msg.SelfChat = true
+		msg.ReplyTo = own.ToNonAD().String()
+		return msg, true
+	}
+
+	phone := a.senderPhone(info)
+	if phone == "" {
+		a.logger.Warnf("Ignoring command from unresolvable sender %s", info.Sender)
+		return entity.IncomingMessage{}, false
+	}
+	msg.SenderPhone = phone
+	msg.ReplyTo = types.NewJID(phone, types.DefaultUserServer).String()
+	return msg, true
+}
+
+// senderPhone: nomor asli pengirim, juga bila WhatsApp memakai LID.
+func (a *WhatsmeowAdapter) senderPhone(info types.MessageInfo) string {
+	if info.Sender.Server == types.DefaultUserServer {
+		return info.Sender.User
+	}
+	if info.SenderAlt.Server == types.DefaultUserServer {
+		return info.SenderAlt.User
+	}
+	if info.Sender.Server == types.HiddenUserServer && a.client.Store.LIDs != nil {
+		pn, err := a.client.Store.LIDs.GetPNForLID(context.Background(), info.Sender.ToNonAD())
+		if err == nil && !pn.IsEmpty() {
+			return pn.User
+		}
+	}
+	return ""
 }
 
 func (a *WhatsmeowAdapter) Disconnect() {

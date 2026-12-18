@@ -12,7 +12,13 @@ type ServerConfig struct {
 }
 
 type AuthConfig struct {
+	// BearerToken hanya dibaca saat migrasi pertama ke multi-klien (menjadi
+	// token klien "default"); setelah itu token dikelola di database.
 	BearerToken string `json:"bearer_token"`
+	// AdminNumbers: nomor yang boleh mengirim perintah admin (#daftar,
+	// #klien, #hapus) ke nomor service. Nomor service sendiri selalu admin
+	// lewat chat ke diri sendiri.
+	AdminNumbers []string `json:"admin_numbers"`
 }
 
 type WhatsAppConfig struct {

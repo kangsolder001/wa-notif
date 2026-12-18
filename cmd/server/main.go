@@ -90,14 +90,15 @@ func main() {
 		log.Warn("Client \"default\" has no active API token: API requests for it are rejected with 401")
 	}
 
-	// Simpan JID device ke klien setelah pairing QR berhasil
-	sessions.OnPaired(func(clientID, jid string) {
-		if err := clientRepo.UpdateJID(context.Background(), clientID, jid); err != nil {
-			log.Error("Failed to store paired device for client", "client", clientID, "jid", jid, "error", err)
-			return
-		}
-		log.Info("Client paired", "client", clientID)
-	})
+	// Perintah WhatsApp (#help, #daftar, #token baru, …), token setelah
+	// pairing, dan pengingat kedaluwarsa token
+	commandUC := usecase.NewCommandUseCase(clientRepo, tokenRepo, sessions, usecase.CommandConfig{
+		AdminPhones: cfg.Auth.AdminNumbers,
+		TokenGrace:  24 * time.Hour,
+	}, log)
+	sessions.OnPaired(commandUC.HandlePaired)
+	sessions.OnPairingExpired(commandUC.HandlePairingExpired)
+	sessions.OnCommand(commandUC.HandleCommand)
 
 	clients, err := clientRepo.List(context.Background())
 	if err != nil {
@@ -107,7 +108,20 @@ func main() {
 	sessionsCtx, stopSessions := context.WithCancel(context.Background())
 	defer stopSessions()
 	sessions.Start(sessionsCtx, clients)
-	log.Info("WhatsApp sessions started", "clients", len(clients))
+	log.Info("WhatsApp sessions started", "clients", len(clients), "admin_numbers", len(cfg.Auth.AdminNumbers))
+
+	go func() {
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-sessionsCtx.Done():
+				return
+			case <-ticker.C:
+				commandUC.SendReminders(sessionsCtx)
+			}
+		}
+	}()
 
 	// 5. Initialize Use Cases
 	sendMsgUC := usecase.NewSendMessageUseCase(sessions)

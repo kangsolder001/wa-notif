@@ -49,6 +49,9 @@ var migrations = []string{
 		last_used_at INTEGER
 	);
 	CREATE INDEX wn_tokens_client ON wn_tokens(client_id);`,
+	// v2: pengingat kedaluwarsa token; nomor tujuan pendaftaran klien
+	`ALTER TABLE wn_tokens ADD COLUMN reminded_at INTEGER;
+	ALTER TABLE wn_clients ADD COLUMN phone TEXT NOT NULL DEFAULT '';`,
 }
 
 // Migrate menerapkan migrasi wn_* yang belum diterapkan.

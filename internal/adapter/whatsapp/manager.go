@@ -16,7 +16,7 @@ import (
 	"wa-notif/internal/domain/repository"
 )
 
-var _ repository.SessionProvider = (*SessionManager)(nil)
+var _ repository.SessionRegistry = (*SessionManager)(nil)
 
 // SessionManager mengelola satu sesi whatsmeow per klien.
 type SessionManager struct {
@@ -24,6 +24,8 @@ type SessionManager struct {
 	rateLimit float64
 	log       waLog.Logger
 	onPaired  func(clientID, jid string)
+	onExpired func(clientID string)
+	onCommand func(clientID string, msg entity.IncomingMessage)
 
 	mu       sync.RWMutex
 	ctx      context.Context // induk loop sambung ulang; diisi Start
@@ -55,6 +57,14 @@ func NewSessionManager(db *sql.DB, rateLimitSeconds float64, logLevel string) (*
 // Pasang sebelum Start.
 func (m *SessionManager) OnPaired(fn func(clientID, jid string)) { m.onPaired = fn }
 
+// OnPairingExpired dipanggil bila QR/kode pairing sesi klien habis.
+func (m *SessionManager) OnPairingExpired(fn func(clientID string)) { m.onExpired = fn }
+
+// OnCommand dipanggil untuk pesan perintah (#…) yang diterima sesi klien.
+func (m *SessionManager) OnCommand(fn func(clientID string, msg entity.IncomingMessage)) {
+	m.onCommand = fn
+}
+
 // FirstDeviceJID: JID device pertama yang tersimpan (instalasi satu sesi),
 // atau "" bila belum ada. Dipakai untuk migrasi klien default.
 func (m *SessionManager) FirstDeviceJID(ctx context.Context) (string, error) {
@@ -71,7 +81,9 @@ func (m *SessionManager) FirstDeviceJID(ctx context.Context) (string, error) {
 }
 
 // Start membuka sesi untuk tiap klien, mencoba tersambung, dan menjalankan
-// loop sambung ulang per sesi sampai ctx selesai.
+// loop sambung ulang per sesi sampai ctx selesai. Klien yang belum pairing
+// hanya disiapkan; kecuali klien default, yang langsung menampilkan QR
+// (terminal dan halaman /login) seperti versi satu sesi.
 func (m *SessionManager) Start(ctx context.Context, clients []*entity.Client) {
 	m.mu.Lock()
 	m.ctx = ctx
@@ -84,6 +96,9 @@ func (m *SessionManager) Start(ctx context.Context, clients []*entity.Client) {
 			continue
 		}
 		a, _ := m.open(c.ID, device, nil)
+		if a == nil || (device.ID == nil && c.ID != entity.DefaultClientID) {
+			continue
+		}
 		if err := a.Connect(ctx); err != nil {
 			m.log.Warnf("[%s] WhatsApp initial connect failed, reconnect loop will retry: %v", c.ID, err)
 		}
@@ -123,6 +138,16 @@ func (m *SessionManager) open(clientID string, device *store.Device, expect *Wha
 			}
 		},
 		OnLoggedOut: func() { m.reset(clientID, a) },
+		OnPairingTimeout: func() {
+			if m.onExpired != nil && m.isCurrent(clientID, a) {
+				m.onExpired(clientID)
+			}
+		},
+		OnCommand: func(msg entity.IncomingMessage) {
+			if m.onCommand != nil && m.isCurrent(clientID, a) {
+				m.onCommand(clientID, msg)
+			}
+		},
 	}
 
 	m.mu.Lock()
@@ -150,6 +175,36 @@ func (m *SessionManager) open(clientID string, device *store.Device, expect *Wha
 func (m *SessionManager) reset(clientID string, from *WhatsmeowAdapter) {
 	if _, ok := m.open(clientID, m.container.NewDevice(), from); ok {
 		m.log.Infof("[%s] session logged out; ready for new pairing", clientID)
+	}
+}
+
+// isCurrent: a masih sesi aktif klien (bukan sesi lama yang sudah diganti).
+func (m *SessionManager) isCurrent(clientID string, a *WhatsmeowAdapter) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	s, ok := m.sessions[clientID]
+	return ok && s.adapter == a
+}
+
+// StartPhonePairing mengganti sesi klien dengan device baru dan meminta kode
+// pairing untuk phone.
+func (m *SessionManager) StartPhonePairing(ctx context.Context, clientID, phone string) (string, error) {
+	a, ok := m.open(clientID, m.container.NewDevice(), nil)
+	if !ok {
+		return "", fmt.Errorf("session manager is not running")
+	}
+	return a.StartPhonePairing(ctx, phone)
+}
+
+// Remove menghentikan dan membuang sesi klien.
+func (m *SessionManager) Remove(clientID string) {
+	m.mu.Lock()
+	s, ok := m.sessions[clientID]
+	delete(m.sessions, clientID)
+	m.mu.Unlock()
+	if ok {
+		s.cancel()
+		s.adapter.Disconnect()
 	}
 }
 

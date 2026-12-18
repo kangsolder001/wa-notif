@@ -5,7 +5,7 @@ Status: disetujui, implementasi bertahap · 2026-12-18
 ## Tujuan
 
 - Satu service wa-notif melayani banyak klien (mis. SIMRS, photo-annotated). Tiap klien punya nomor WhatsApp sendiri.
-- Klien didaftarkan dengan scan QR dari HP-nya sendiri, tanpa admin mengedit `config.json` atau me-restart service.
+- Admin mendaftarkan klien lewat perintah WhatsApp; pemilik nomor menautkan dengan **kode pairing** di HP-nya sendiri, tanpa admin mengedit `config.json` atau me-restart service.
 - Token API klien dikirim ke nomor itu sendiri (chat "Pesan ke diri sendiri"), karena pemegang HP adalah pemilik sesi.
 - Klien lama (satu sesi + `bearer_token`) tetap jalan tanpa perubahan.
 
@@ -15,145 +15,149 @@ Status: disetujui, implementasi bertahap · 2026-12-18
 | :--- | :--- |
 | Klien | Satu aplikasi pemakai, terikat ke tepat satu nomor WhatsApp (JID) |
 | Sesi | Satu `whatsmeow.Client` + device store milik klien |
+| Klien `default` | Nomor service: hasil migrasi versi satu sesi, pairing lewat QR di halaman web |
 | Token klien | Bearer token untuk API kirim pesan; menentukan sesi pengirim |
-| Token admin | Dari `config.json` (`auth.admin_token`); mengelola klien dan undangan |
-| Undangan | Kode sekali pakai yang membuka halaman pairing, dibuat admin |
+| Admin | Nomor `default` (chat ke diri sendiri) dan nomor di `auth.admin_numbers` |
 
 Pengirim ditentukan oleh token, bukan oleh field di body. API kirim pesan tidak berubah.
 
 ## Alur
 
-### 1. Pendaftaran klien (pairing)
+### 1. Pendaftaran klien (oleh admin, dengan kode pairing)
 
-1. Admin membuat undangan: `POST /api/v1/admin/invites` `{"name":"SIMRS RS X","default_recipient":"62812..."}`.
-   Balasan berisi link `http://<host>:3030/pair?invite=<kode>`, berlaku 15 menit, sekali pakai.
-2. Link dibuka (oleh admin atau pemilik HP), halaman menampilkan QR untuk device baru (`container.NewDevice()`).
-3. Pemilik HP scan QR. Setelah `PairSuccess` + `Connected`:
-   - Bila JID belum terdaftar: buat klien baru.
-   - Bila JID sudah terdaftar (pairing ulang setelah logout): pakai klien yang sama.
-4. Service membuat token dan mengirimnya ke nomor itu sendiri:
-   > 🔑 Token API wa-notif untuk *SIMRS RS X*:
-   > `wn_…`
-   > Pakai sebagai header `Authorization: Bearer <token>`. Token ini tidak ditampilkan lagi.
-   > Perintah: `#token baru`, `#cabut lama`, `#status`.
-5. Undangan ditandai terpakai.
+QR tidak dikirim lewat chat: QR harus di-scan dengan kamera HP yang mau ditautkan, jadi tidak bisa ditampilkan di HP itu sendiri, dan QR berganti tiap 20 detik. Sebagai gantinya dipakai fitur WhatsApp "Tautkan dengan nomor telepon" (`PairPhone` di whatsmeow).
 
-Tanpa undangan yang valid, halaman pairing tidak menampilkan QR. Endpoint QR publik yang sekarang (`GET /api/v1/session/qr`) dihapus.
+1. Admin mengirim ke nomor service: `#daftar 6281234567890 SIMRS RS X`.
+2. Service membuat klien (atau memakai klien yang sudah ada untuk nomor itu bila sesinya terputus), menyiapkan device baru, lalu meminta kode pairing untuk nomor tersebut. WhatsApp juga memunculkan notifikasi di HP target.
+3. Kode dikirim dari nomor service ke nomor target:
+   > 🔗 Kode untuk menautkan WhatsApp ini ke wa-notif (*SIMRS RS X*): *ABCD-EFGH*
+   > Buka WhatsApp → Perangkat tertaut → Tautkan perangkat → Tautkan dengan nomor telepon, lalu masukkan kode. Berlaku ±2 menit.
+4. Pemilik nomor memasukkan kode. Setelah `PairSuccess` dan sesi tersambung:
+   - JID device disimpan ke klien.
+   - Bila klien belum punya token aktif: buat token dan kirim ke chat diri sendiri nomor itu (pesan penjelasan + pesan berisi token saja, supaya mudah disalin).
+   - Bila sudah punya (pairing ulang): token lama tetap berlaku, hanya kirim pemberitahuan.
+   - Admin yang meminta mendapat konfirmasi.
+5. Kode kedaluwarsa (whatsmeow menutup koneksi pairing setelah ±160 detik): admin diberi tahu, dan cukup kirim `#daftar` lagi.
 
-### 2. Perintah lewat chat ke diri sendiri
+Kode pairing hanya berlaku di nomor yang dituju, jadi klien pasti terikat ke nomor yang dimaksud admin. Tidak ada halaman pairing yang terbuka di LAN untuk klien baru.
 
-Diproses hanya bila pesan `IsFromMe` **dan** chat-nya adalah JID akun itu sendiri. Pesan dari orang lain diabaikan. Batas: 1 perintah per 30 detik per klien.
+Klien `default` tetap pairing lewat QR di halaman web (`/login`), seperti sebelumnya. Pada instalasi baru tanpa `bearer_token`, token klien `default` dibuat dan dikirim ke chat diri sendiri setelah pairing.
+
+### 2. Perintah WhatsApp
+
+Hanya pesan teks yang diawali `#`, bukan dari grup. Pesan yang lebih tua dari 5 menit (mis. terkirim saat service mati) diabaikan, supaya perintah tidak dijalankan belakangan. Pesan dari nomor yang bukan admin ke nomor service diabaikan tanpa balasan.
+
+**Perintah klien** (chat ke diri sendiri di nomor klien, termasuk `default`):
 
 | Perintah | Efek |
 | :--- | :--- |
-| `#token baru` | Buat token baru dan kirim. Token lama **tetap berlaku 24 jam** (masa transisi), lalu kedaluwarsa otomatis. |
+| `#help` | Daftar perintah yang tersedia di chat itu |
+| `#status` | Status sesi, token aktif (awalan, kedaluwarsa, terakhir dipakai) |
+| `#token baru` | Buat token baru dan kirim. Token lama **tetap berlaku 24 jam** (masa transisi), lalu kedaluwarsa otomatis. Paling sering sekali per menit. |
 | `#cabut lama` | Cabut semua token kecuali yang terbaru, **saat itu juga** (untuk kasus token bocor). |
-| `#status` | Balas status sesi, jumlah token aktif dan kapan kedaluwarsa, pemakaian terakhir. |
+
+**Perintah admin** (nomor `default` di chat ke diri sendiri, atau nomor `auth.admin_numbers` yang mengirim ke nomor service):
+
+| Perintah | Efek |
+| :--- | :--- |
+| `#help` | Daftar perintah |
+| `#daftar <nomor> <nama>` | Daftarkan klien dan kirim kode pairing ke nomornya |
+| `#klien` | Daftar klien: id, nama, nomor, status sesi |
+| `#hapus <id>` | Logout sesi klien, cabut semua tokennya, hapus klien (`default` tidak bisa dihapus) |
 
 Rotasi bertahap:
 
 ```
 #token baru
-→ 🔑 Token baru: wn_new…
-  Token lama (wn_8f3k…) masih berlaku sampai 19 Des 2026 14:05 WIB.
+→ 🔑 Token baru dibuat. Token lama (wn_8f3kQx…) masih berlaku sampai 19 Des 2026 14:05 WIB.
   Perbarui konfigurasi aplikasi sebelum itu, atau kirim #cabut lama untuk menonaktifkannya sekarang.
+→ wn_…   (pesan terpisah, hanya token)
 ```
 
-Pengingat: 1 jam sebelum token lama kedaluwarsa, **bila token itu masih dipakai dalam 24 jam terakhir**, kirim peringatan ke diri sendiri ("token lama masih dipakai, terakhir 14:01 WIB, akan nonaktif 15:05 WIB"). Ini menangkap aplikasi yang lupa diperbarui.
+Pengingat: 1 jam sebelum token lama kedaluwarsa, **bila token itu masih dipakai dalam 24 jam terakhir**, kirim peringatan ke chat diri sendiri ("token lama masih dipakai, terakhir 14:01 WIB, akan nonaktif 15:05 WIB"). Sekali per token.
 
 `#token baru` berkali-kali: setiap rotasi memberi semua token lama yang belum kedaluwarsa batas waktu paling lambat `sekarang + 24 jam` (batas yang lebih awal tidak diperpanjang).
+
+Nomor pengirim: WhatsApp bisa menyamarkan pengirim sebagai LID. Nomor asli diambil dari `SenderAlt` atau pemetaan LID→nomor di store whatsmeow; pesan yang nomornya tidak bisa dipastikan diabaikan.
 
 ### 3. Kirim pesan
 
 Tidak berubah bagi klien: `POST /api/v1/messages/send` dengan token klien. Middleware memetakan token → klien → sesi, menolak bila token tidak dikenal, dicabut, atau kedaluwarsa (`401`). Sesi klien tidak tersambung → `503 WA_NOT_CONNECTED` seperti sekarang. `default_recipient` diambil dari klien.
 
-## API
+## API HTTP
 
 | Method | Endpoint | Auth | Keterangan |
 | :--- | :--- | :--- | :--- |
 | `POST` | `/api/v1/messages/send` | token klien | tidak berubah |
 | `POST` | `/api/v1/messages/send-media` | token klien | tidak berubah |
-| `GET` | `/api/v1/session/status` | token klien | status sesi milik klien itu |
 | `POST` | `/api/v1/session/logout` | token klien | logout sesi milik klien itu |
-| `GET` | `/pair?invite=…` | kode undangan | halaman pairing |
-| `GET` | `/api/v1/pair/qr?invite=…` | kode undangan | QR untuk halaman pairing |
-| `POST` | `/api/v1/admin/invites` | token admin | buat undangan |
-| `GET` | `/api/v1/admin/clients` | token admin | daftar klien + status sesi |
-| `POST` | `/api/v1/admin/clients/{id}/rotate` | token admin | sama dengan `#token baru` (token dikirim ke nomor klien, bukan di balasan API) |
-| `DELETE` | `/api/v1/admin/clients/{id}` | token admin | logout sesi + cabut semua token |
-| `GET` | `/health` | publik | liveness, tidak berubah |
-| `GET` | `/ready` | publik | `200` bila semua sesi aktif tersambung, `503` bila ada yang tidak; body memuat status per klien (id dan status saja, tanpa nomor) |
+| `GET` | `/api/v1/session/status` | publik | status sesi klien `default` (halaman pairing) |
+| `GET` | `/api/v1/session/qr` | publik | QR pairing klien `default` (halaman pairing) |
+| `GET` | `/health` | publik | liveness |
+| `GET` | `/ready` | publik | `200` bila semua sesi tersambung, `503` bila ada yang tidak; body memuat status per klien (id dan status saja, tanpa nomor) |
+
+Endpoint admin HTTP (`/api/v1/admin/...`) ditunda; administrasi lewat perintah WhatsApp.
 
 ## Data
 
-Tabel baru di SQLite yang sama dengan sesi whatsmeow (`wa_session.db`), prefiks `wn_`:
+Tabel di SQLite yang sama dengan sesi whatsmeow (`wa_session.db`), prefiks `wn_`, waktu sebagai INTEGER milidetik Unix:
 
 ```sql
 CREATE TABLE wn_clients (
-  id                TEXT PRIMARY KEY,      -- slug/uuid
+  id                TEXT PRIMARY KEY,      -- slug dari nama
   name              TEXT NOT NULL,
-  jid               TEXT UNIQUE,           -- terisi setelah pairing
-  default_recipient TEXT,
-  created_at        TIMESTAMP NOT NULL,
-  deleted_at        TIMESTAMP
+  jid               TEXT UNIQUE,           -- device JID, terisi setelah pairing; NULL setelah dihapus
+  default_recipient TEXT NOT NULL DEFAULT '',
+  created_at        INTEGER NOT NULL,
+  deleted_at        INTEGER
 );
 
 CREATE TABLE wn_tokens (
-  id           INTEGER PRIMARY KEY,
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
   client_id    TEXT NOT NULL REFERENCES wn_clients(id),
   token_hash   BLOB NOT NULL UNIQUE,       -- sha256(token)
-  prefix       TEXT NOT NULL,              -- 8 karakter awal, untuk ditampilkan
-  created_at   TIMESTAMP NOT NULL,
-  expires_at   TIMESTAMP,                  -- NULL = tidak kedaluwarsa
-  revoked_at   TIMESTAMP,
-  last_used_at TIMESTAMP
-);
-
-CREATE TABLE wn_invites (
-  code_hash         BLOB PRIMARY KEY,      -- sha256(kode)
-  name              TEXT NOT NULL,
-  default_recipient TEXT,
-  expires_at        TIMESTAMP NOT NULL,
-  used_at           TIMESTAMP,
-  client_id         TEXT
+  prefix       TEXT NOT NULL,              -- awalan untuk ditampilkan ("legacy" untuk token impor)
+  created_at   INTEGER NOT NULL,
+  expires_at   INTEGER,                    -- NULL = tidak kedaluwarsa
+  revoked_at   INTEGER,
+  last_used_at INTEGER,
+  reminded_at  INTEGER                     -- pengingat kedaluwarsa sudah dikirim
 );
 ```
 
 - Token: `wn_` + 32 byte acak (`crypto/rand`), base64url. Disimpan sebagai sha256 (entropi tinggi, tidak perlu bcrypt). Perbandingan lewat lookup hash.
-- `last_used_at` ditulis paling sering sekali per menit per token (hindari tulis SQLite di tiap request).
+- `last_used_at` ditulis paling sering sekali per menit per token.
+- Permintaan pairing yang sedang berjalan (siapa admin yang meminta) disimpan di memori saja.
 
 ## Komponen kode
 
-- `SessionManager` (adapter whatsapp): map `client_id → *WhatsmeowAdapter`. Saat start memuat semua klien aktif dan device-nya (`container.GetDevice(jid)`), menjalankan `RunReconnectLoop` per sesi. Rate limit per sesi.
-- `WhatsmeowAdapter` tetap satu sesi, ditambah handler event pesan untuk perintah diri sendiri.
-- Repository baru: `ClientRepository`, `TokenRepository`, `InviteRepository` (interface di `domain/repository`, implementasi SQLite).
-- Use case: `PairingUseCase` (undangan → device baru → klien + token), `TokenUseCase` (buat, rotasi, cabut, kedaluwarsa, pengingat), `SendMessageUseCase` menerima klien dari context.
-- Middleware: `RequireClient` (token klien → klien di context), `RequireAdmin` (token admin, `crypto/subtle.ConstantTimeCompare`). Tidak ada lagi mode "token kosong = semua boleh".
-- Job berkala (tiap menit): kirim pengingat kedaluwarsa, bersihkan undangan kedaluwarsa.
+- `SessionManager` (adapter whatsapp): map `client_id → *WhatsmeowAdapter`, loop sambung ulang per sesi, rate limit per sesi. Sesi `default` yang belum pairing langsung menampilkan QR; klien lain yang belum pairing menunggu `#daftar`.
+- `WhatsmeowAdapter`: satu sesi; meneruskan pesan perintah (`#…`) dan event pairing ke manager.
+- `CommandUseCase`: perintah klien dan admin, pendaftaran, pengiriman token setelah pairing, pengingat kedaluwarsa (job tiap menit).
+- `AuthUseCase` + middleware: token klien → klien di context. Tidak ada mode "token kosong = semua boleh".
 
 ## Migrasi dari versi satu sesi
 
-Saat start, bila `wn_clients` kosong:
+Saat start, bila `wn_clients` kosong: buat klien `default` (nama "Default") dengan device yang sudah ada, `whatsapp.default_recipient`, dan `auth.bearer_token` diimpor sebagai token tanpa kedaluwarsa. SIMRS terus memakai token lamanya; rotasi kapan saja lewat `#token baru`.
 
-1. Bila ada device tersimpan dan `auth.bearer_token` terisi: buat klien `default` (nama "Default", `default_recipient` dari `whatsapp.default_recipient`), `jid` dari device, dan impor `bearer_token` sebagai token tanpa kedaluwarsa.
-2. SIMRS terus memakai token lamanya tanpa perubahan. Rotasi kapan saja lewat `#token baru`.
+Setelah migrasi `auth.bearer_token` tidak dibaca lagi (peringatan di log bila diubah). `whatsapp.default_recipient` disamakan ke klien `default` di setiap start.
 
-`config.json` baru:
+`config.json`:
 
 ```json
 "auth": {
-  "admin_token": "…",
-  "bearer_token": "…"      // hanya dibaca untuk migrasi; boleh dihapus setelahnya
+  "bearer_token": "…",                      // hanya dibaca saat migrasi pertama
+  "admin_numbers": ["6281111111111"]        // nomor yang boleh mengirim perintah admin
 }
 ```
 
 ## Keamanan
 
-- QR hanya bisa diambil dengan undangan valid, jadi orang di LAN tidak bisa menautkan nomornya sendiri.
+- Pendaftaran hanya bisa dimulai admin; kode pairing terikat ke nomor tujuan.
 - Token klien terisolasi: tidak bisa melihat atau mengirim lewat sesi klien lain.
 - Token ada di riwayat chat WhatsApp pemilik (termasuk backup). Diterima, dengan rotasi + `#cabut lama` sebagai penanganan bila bocor.
-- Perintah chat bisa dikirim dari device tertaut lain milik akun yang sama (mis. WhatsApp Web pemilik), sama pemiliknya, diterima.
-- Query `?token=` untuk Web UI dihapus; halaman pairing memakai kode undangan.
+- Perintah klien bisa dikirim dari device tertaut lain milik akun yang sama (mis. WhatsApp Web pemilik): pemiliknya sama, diterima.
+- `/api/v1/session/qr` tetap publik untuk pairing klien `default`. Siapa pun di LAN yang membukanya saat `default` belum tersambung bisa menautkan nomornya sebagai nomor service; risiko yang sama dengan versi sebelumnya.
 
 ## Resource (Raspberry Pi)
 
@@ -161,16 +165,15 @@ Limit sekarang `memory: 100m`. Ukur pemakaian per sesi tambahan setelah implemen
 
 ## Tahapan implementasi
 
-1. Repository + skema `wn_*` + migrasi klien `default` (tanpa perubahan perilaku API).
-2. `SessionManager` + middleware token klien; API kirim pesan memakai sesi dari token.
-3. Undangan + halaman pairing + pengiriman token ke diri sendiri; hapus QR publik.
-4. Perintah chat (`#token baru`, `#cabut lama`, `#status`) + masa transisi + pengingat.
-5. Endpoint admin, `/ready` per sesi, README/OpenAPI, limit memori di compose.
-
-Tiap tahap disertai tes dan bisa di-deploy sendiri-sendiri.
+1. ✅ Repository + skema `wn_*` + migrasi klien `default`.
+2. ✅ `SessionManager` + middleware token klien; API kirim pesan memakai sesi dari token; `/ready` per sesi.
+3. Perintah WhatsApp: admin (`#daftar`, `#klien`, `#hapus`), klien (`#status`, `#token baru`, `#cabut lama`), `#help`; kode pairing; token dikirim setelah pairing; pengingat kedaluwarsa.
+4. Limit memori di compose setelah diukur; endpoint admin HTTP bila diperlukan.
 
 ## Keputusan (2026-12-18)
 
 - Masa transisi rotasi token: 24 jam.
-- Tidak ada allowlist nomor; siapa saja yang bisa membuka halaman pairing boleh mendaftar. Service dipakai di jaringan lokal.
-- Belum diputuskan: perlu kode undangan atau pairing terbuka di LAN (port 3030 di `deploy/docker-compose.yml` terbuka ke LAN). Diputuskan sebelum tahap 3.
+- Tidak ada allowlist nomor klien.
+- Pendaftaran klien hanya lewat perintah admin + kode pairing (bukan QR lewat chat, bukan halaman pairing terbuka). Klien non-default tidak punya halaman pairing web.
+- Admin: nomor `default` (chat ke diri sendiri) + `auth.admin_numbers`.
+- Ada `#help`.
