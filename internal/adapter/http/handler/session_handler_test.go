@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"wa-notif/internal/adapter/http/middleware"
 	"wa-notif/internal/domain/entity"
 	"wa-notif/internal/domain/repository"
 	"wa-notif/internal/usecase"
@@ -77,5 +78,36 @@ func TestReady(t *testing.T) {
 		if body.Status != tt.wantStatus || len(body.Sessions) != len(tt.sessions) {
 			t.Errorf("%s: unexpected body %+v", tt.name, body)
 		}
+	}
+}
+
+func TestGetStatus_UsesClientFromToken(t *testing.T) {
+	sessions := fakeSessions{"default": {connected: false}, "simrs": {connected: true}}
+	h := NewSessionHandler(usecase.NewSessionUseCase(sessions))
+
+	status := func(r *http.Request) (string, bool) {
+		rec := httptest.NewRecorder()
+		h.GetStatus(rec, r)
+		var body struct {
+			Data struct {
+				Status    string `json:"status"`
+				Connected bool   `json:"connected"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		return body.Data.Status, body.Data.Connected
+	}
+
+	// Tanpa klien di context (tanpa token): klien default.
+	if st, conn := status(httptest.NewRequest(http.MethodGet, "/api/v1/session/status", nil)); st != "DISCONNECTED" || conn {
+		t.Fatalf("anonymous status = %s/%v, want default DISCONNECTED", st, conn)
+	}
+	// Klien dari token: sesi klien itu, bukan default.
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/session/status", nil)
+	req = req.WithContext(middleware.WithClient(req.Context(), &entity.Client{ID: "simrs"}))
+	if st, conn := status(req); st != "CONNECTED" || !conn {
+		t.Fatalf("simrs status = %s/%v, want CONNECTED", st, conn)
 	}
 }

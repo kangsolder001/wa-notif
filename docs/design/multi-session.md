@@ -91,7 +91,7 @@ Tidak berubah bagi klien: `POST /api/v1/messages/send` dengan token klien. Middl
 | `POST` | `/api/v1/messages/send` | token klien | tidak berubah |
 | `POST` | `/api/v1/messages/send-media` | token klien | tidak berubah |
 | `POST` | `/api/v1/session/logout` | token klien | logout sesi milik klien itu |
-| `GET` | `/api/v1/session/status` | publik | status sesi klien `default` (halaman pairing) |
+| `GET` | `/api/v1/session/status` | token klien opsional | dengan token: status sesi klien itu (token salah → `401`); tanpa token: klien `default` (halaman pairing) |
 | `GET` | `/api/v1/session/qr` | publik | QR pairing klien `default` (halaman pairing) |
 | `GET` | `/health` | publik | liveness |
 | `GET` | `/ready` | publik | `200` bila semua sesi tersambung, `503` bila ada yang tidak; body memuat status per klien (id dan status saja, tanpa nomor) |

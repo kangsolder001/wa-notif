@@ -62,3 +62,39 @@ func TestRequireAuth(t *testing.T) {
 		}
 	}
 }
+
+func TestOptionalAuth(t *testing.T) {
+	m := NewAuthMiddleware(fakeAuth{"tok-simrs": "simrs"})
+	var gotClient string
+	var called bool
+	h := m.OptionalAuth(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		if c, ok := ClientFrom(r.Context()); ok {
+			gotClient = c.ID
+		}
+	})
+
+	tests := []struct {
+		name, header string
+		wantCode     int
+		wantCalled   bool
+		wantClient   string
+	}{
+		{"no token: passes without client", "", http.StatusOK, true, ""},
+		{"valid token: client in context", "Bearer tok-simrs", http.StatusOK, true, "simrs"},
+		{"invalid token: rejected, not treated as anonymous", "Bearer nope", http.StatusUnauthorized, false, ""},
+		{"non-bearer scheme: rejected", "Basic dXNlcjpwYXNz", http.StatusUnauthorized, false, ""},
+	}
+	for _, tt := range tests {
+		gotClient, called = "", false
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/session/status", nil)
+		if tt.header != "" {
+			req.Header.Set("Authorization", tt.header)
+		}
+		rec := httptest.NewRecorder()
+		h(rec, req)
+		if rec.Code != tt.wantCode || called != tt.wantCalled || gotClient != tt.wantClient {
+			t.Errorf("%s: code=%d called=%v client=%q", tt.name, rec.Code, called, gotClient)
+		}
+	}
+}

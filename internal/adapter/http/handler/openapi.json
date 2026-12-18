@@ -139,10 +139,11 @@
     "/api/v1/session/status": {
       "get": {
         "summary": "Get Session & Connection Status",
-        "description": "Returns the WhatsApp connection state and device JID of client `default` (public, used by the pairing page).",
-        "security": [],
+        "description": "Returns the WhatsApp connection state and device JID. With a bearer token: the session of the token's client (an invalid token returns 401). Without a token: client `default` (used by the pairing page).",
+        "security": [{}, { "BearerAuth": [] }],
         "responses": {
-          "200": { "description": "Connection status returned" }
+          "200": { "description": "Connection status returned" },
+          "401": { "description": "A token was sent but is invalid, revoked or expired" }
         }
       }
     },

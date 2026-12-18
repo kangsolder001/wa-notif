@@ -39,16 +39,34 @@ func WithClient(ctx context.Context, c *entity.Client) context.Context {
 	return context.WithValue(ctx, clientKey{}, c)
 }
 
+// tokenFrom: bearer token dari header Authorization, atau query ?token=
+// (fallback untuk request dari browser).
+func tokenFrom(r *http.Request) string {
+	if authHeader := r.Header.Get("Authorization"); strings.HasPrefix(authHeader, "Bearer ") {
+		return strings.TrimPrefix(authHeader, "Bearer ")
+	}
+	return r.URL.Query().Get("token")
+}
+
 // RequireAuth mewajibkan token klien yang aktif dan menaruh kliennya di
 // context request. Tidak ada lagi mode "token kosong = semua boleh".
 func (m *AuthMiddleware) RequireAuth(next http.HandlerFunc) http.HandlerFunc {
+	return m.authenticate(next, false)
+}
+
+// OptionalAuth: tanpa token request diteruskan tanpa klien di context; dengan
+// token, token wajib valid (401 bila tidak) dan kliennya ditaruh di context.
+// Token yang salah tidak pernah diam-diam diperlakukan sebagai "tanpa token".
+func (m *AuthMiddleware) OptionalAuth(next http.HandlerFunc) http.HandlerFunc {
+	return m.authenticate(next, true)
+}
+
+func (m *AuthMiddleware) authenticate(next http.HandlerFunc, optional bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		var token string
-		if authHeader := r.Header.Get("Authorization"); strings.HasPrefix(authHeader, "Bearer ") {
-			token = strings.TrimPrefix(authHeader, "Bearer ")
-		} else if queryToken := r.URL.Query().Get("token"); queryToken != "" {
-			// Fallback: allow query param for browser/image requests
-			token = queryToken
+		token := tokenFrom(r)
+		if optional && strings.TrimSpace(token) == "" && strings.TrimSpace(r.Header.Get("Authorization")) == "" {
+			next(w, r)
+			return
 		}
 
 		client, err := m.auth.Authenticate(r.Context(), token)

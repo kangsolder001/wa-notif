@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"wa-notif/internal/adapter/http/middleware"
 	"wa-notif/internal/domain/entity"
 	"wa-notif/internal/usecase"
 	"wa-notif/internal/usecase/dto"
@@ -19,10 +20,15 @@ func NewSessionHandler(sessionUC *usecase.SessionUseCase) *SessionHandler {
 	}
 }
 
-// GetStatus (publik): status sesi klien default, untuk halaman pairing lama.
+// GetStatus: status sesi klien pemilik token (lewat middleware.OptionalAuth),
+// atau klien default bila request tanpa token (halaman pairing).
 func (h *SessionHandler) GetStatus(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	status := h.sessionUC.GetStatus(entity.DefaultClientID)
+	clientID := entity.DefaultClientID
+	if client, ok := middleware.ClientFrom(r.Context()); ok {
+		clientID = client.ID
+	}
+	status := h.sessionUC.GetStatus(clientID)
 
 	_ = json.NewEncoder(w).Encode(dto.APIResponse{
 		Success: true,

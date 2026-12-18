@@ -208,7 +208,7 @@ Semua endpoint private memerlukan header `Authorization: Bearer <token klien>`. 
 | `GET` | `/ready` | Readiness: `200` bila semua sesi WhatsApp tersambung, `503` bila ada yang tidak; body memuat status per klien | Public |
 | `GET` | `/docs` | Swagger / Interactive API Documentation | Public |
 | `GET` | `/openapi.json` | OpenAPI 3.0 JSON Specification | Public |
-| `GET` | `/api/v1/session/status` | Cek status koneksi WA & device info klien `default` | Public |
+| `GET` | `/api/v1/session/status` | Status koneksi WA & device info. Dengan token: sesi milik klien token itu (token salah → `401`). Tanpa token: klien `default` (halaman pairing). | Opsional |
 | `GET` | `/api/v1/session/qr` | Ambil QR Code data & Base64 PNG klien `default` | Public |
 | `POST` | `/api/v1/session/logout` | Logout / Putuskan tautan akun WhatsApp milik pemilik token | Bearer Token |
 | `POST` | `/api/v1/messages/send` | Kirim pesan teks | Bearer Token |
