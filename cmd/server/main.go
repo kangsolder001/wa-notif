@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -21,6 +22,11 @@ import (
 )
 
 func main() {
+	// Subcommand healthcheck untuk HEALTHCHECK Docker (image distroless tidak punya curl/wget)
+	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+		os.Exit(runHealthcheck())
+	}
+
 	// 1. Load Configuration
 	cfg, err := config.LoadConfig("")
 	if err != nil {
@@ -49,8 +55,11 @@ func main() {
 
 	// 4. Start WhatsApp background connection
 	if err := waAdapter.Connect(context.Background()); err != nil {
-		log.Warn("WhatsApp initial connect warning (will retry automatically)", "error", err)
+		log.Warn("WhatsApp initial connect failed, reconnect loop will retry", "error", err)
 	}
+	reconnectCtx, stopReconnect := context.WithCancel(context.Background())
+	defer stopReconnect()
+	go waAdapter.RunReconnectLoop(reconnectCtx)
 
 	// 5. Initialize Use Cases
 	sendMsgUC := usecase.NewSendMessageUseCase(waAdapter, cfg.WhatsApp.DefaultRecipient)
@@ -105,6 +114,37 @@ func main() {
 		log.Error("HTTP server forced to shutdown", "error", err)
 	}
 
+	stopReconnect()
 	waAdapter.Disconnect()
 	log.Info("WhatsApp service stopped cleanly. Bye!")
+}
+
+// runHealthcheck memanggil /ready milik instance yang sedang berjalan.
+// Exit 0 bila sesi WhatsApp tersambung, 1 bila tidak.
+func runHealthcheck() int {
+	cfg, err := config.LoadConfig("")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "healthcheck: load config:", err)
+		return 1
+	}
+
+	host := cfg.Server.Host
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	url := fmt.Sprintf("http://%s/ready", net.JoinHostPort(host, fmt.Sprint(cfg.Server.Port)))
+
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get(url)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "healthcheck:", err)
+		return 1
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		fmt.Fprintln(os.Stderr, "healthcheck: /ready returned", resp.Status)
+		return 1
+	}
+	return 0
 }

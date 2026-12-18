@@ -17,6 +17,12 @@ services:
     environment:
       - TZ=Asia/Jakarta
       - CONFIG_PATH=/etc/wa-notif/config.json
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/wa-notif", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
     deploy:
       resources:
         limits:

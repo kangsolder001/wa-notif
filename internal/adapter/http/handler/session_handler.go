@@ -27,6 +27,23 @@ func (h *SessionHandler) GetStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// Ready adalah readiness probe: 200 hanya bila sesi WhatsApp tersambung,
+// selain itu 503. Berbeda dengan /health yang hanya menandakan proses hidup.
+func (h *SessionHandler) Ready(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	status := h.sessionUC.GetStatus()
+
+	body := map[string]interface{}{
+		"status":   "UP",
+		"whatsapp": status.Status,
+	}
+	if !status.Connected {
+		body["status"] = "DOWN"
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}
+	_ = json.NewEncoder(w).Encode(body)
+}
+
 func (h *SessionHandler) GetQRCode(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 

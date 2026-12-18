@@ -174,6 +174,16 @@
           "200": { "description": "Service is healthy" }
         }
       }
+    },
+    "/ready": {
+      "get": {
+        "summary": "Readiness Check",
+        "description": "Returns 200 only when the WhatsApp session is connected; 503 otherwise (e.g. DISCONNECTED or PAIRING). Used by the Docker healthcheck (`wa-notif healthcheck`).",
+        "responses": {
+          "200": { "description": "WhatsApp session connected: {\"status\":\"UP\",\"whatsapp\":\"CONNECTED\"}" },
+          "503": { "description": "WhatsApp session not connected: {\"status\":\"DOWN\",\"whatsapp\":\"DISCONNECTED\"}" }
+        }
+      }
     }
   }
 }

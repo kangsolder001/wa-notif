@@ -172,7 +172,8 @@ Semua endpoint private memerlukan header `Authorization: Bearer <bearer_token>`.
 | Method | Endpoint | Deskripsi | Auth |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/login` atau `/` | Web UI untuk scan QR Code & cek status | Public |
-| `GET` | `/health` | Healthcheck service | Public |
+| `GET` | `/health` | Liveness: proses HTTP hidup (selalu `UP`) | Public |
+| `GET` | `/ready` | Readiness: `200` bila sesi WhatsApp tersambung, `503` bila tidak | Public |
 | `GET` | `/docs` | Swagger / Interactive API Documentation | Public |
 | `GET` | `/openapi.json` | OpenAPI 3.0 JSON Specification | Public |
 | `GET` | `/api/v1/session/status` | Cek status koneksi WA & device info | Bearer Token |

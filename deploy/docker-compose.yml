@@ -41,4 +41,14 @@ services:
           memory: 100m
           cpus: "0.5"
     stop_grace_period: 10s
+    # Sehat hanya bila sesi WhatsApp tersambung (GET /ready). Catatan: Docker
+    # (non-Swarm) tidak me-restart container yang unhealthy; status ini untuk
+    # pemantauan (`docker ps`, Uptime Kuma, dsb.). Pemulihan koneksi dilakukan
+    # oleh loop sambung ulang di dalam service.
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/wa-notif", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
 

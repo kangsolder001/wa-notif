@@ -3,10 +3,12 @@ package whatsapp
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	qrcode "github.com/skip2/go-qrcode"
@@ -35,6 +37,10 @@ type WhatsmeowAdapter struct {
 	lastSent  time.Time
 	rateLimit time.Duration
 	logger    waLog.Logger
+
+	// reconnectPaused dipasang setelah StreamReplaced (sesi diambil alih
+	// instance lain) agar loop sambung ulang tidak saling rebut dengannya.
+	reconnectPaused atomic.Bool
 }
 
 func NewWhatsmeowAdapter(dbPath string, rateLimitSeconds float64, logLevel string) (*WhatsmeowAdapter, error) {
@@ -87,6 +93,7 @@ func (a *WhatsmeowAdapter) handleEvent(evt interface{}) {
 		a.status = entity.StatusConnected
 		a.latestQR = ""
 		a.qrMu.Unlock()
+		a.reconnectPaused.Store(false)
 		a.logger.Infof("WhatsApp connected successfully! JID: %s", a.client.Store.ID.String())
 
 	case *events.LoggedOut:
@@ -100,6 +107,7 @@ func (a *WhatsmeowAdapter) handleEvent(evt interface{}) {
 		a.qrMu.Lock()
 		a.status = entity.StatusDisconnected
 		a.qrMu.Unlock()
+		a.reconnectPaused.Store(true)
 		a.logger.Warnf("WhatsApp stream replaced (logged in on another device or concurrent session)")
 	}
 }
@@ -147,17 +155,41 @@ func (a *WhatsmeowAdapter) Connect(ctx context.Context) error {
 			}
 		}()
 	} else {
-		// Already paired, reconnect
-		err := a.client.Connect()
-		if err != nil {
+		// Already paired, reconnect. Status CONNECTED dipasang oleh event
+		// Connected setelah login berhasil, bukan di sini.
+		if err := a.TryConnect(); err != nil {
 			return fmt.Errorf("failed to reconnect whatsapp client: %w", err)
 		}
-		a.qrMu.Lock()
-		a.status = entity.StatusConnected
-		a.qrMu.Unlock()
 	}
 
 	return nil
+}
+
+// NeedsReconnect: sesi tersimpan ada, websocket tidak tersambung, dan sambung
+// ulang tidak dijeda. Saat websocket tersambung tetapi login masih berjalan,
+// hasilnya false supaya handshake tidak diganggu.
+func (a *WhatsmeowAdapter) NeedsReconnect() bool {
+	if a.client.Store.ID == nil || a.reconnectPaused.Load() {
+		return false
+	}
+	return !a.client.IsConnected()
+}
+
+// TryConnect membuka koneksi sekali. "Sudah tersambung" tidak dianggap galat.
+func (a *WhatsmeowAdapter) TryConnect() error {
+	err := a.client.Connect()
+	if errors.Is(err, whatsmeow.ErrAlreadyConnected) {
+		return nil
+	}
+	return err
+}
+
+// RunReconnectLoop menjaga sesi yang sudah di-pairing tetap tersambung sampai
+// ctx selesai: bila koneksi awal gagal (mis. DNS/jaringan belum siap saat
+// boot) atau koneksi putus dan tidak pulih, ia mencoba lagi dengan backoff.
+// Berhenti mencoba bila sesi dicabut (logout) atau diambil alih instance lain.
+func (a *WhatsmeowAdapter) RunReconnectLoop(ctx context.Context) {
+	superviseConnection(ctx, a, defaultReconnectConfig, a.logger)
 }
 
 func (a *WhatsmeowAdapter) Disconnect() {

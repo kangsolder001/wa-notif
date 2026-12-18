@@ -27,6 +27,9 @@ func NewRouter(cfg RouterConfig) http.Handler {
 		})
 	})
 
+	// Readiness: 503 selama sesi WhatsApp tidak tersambung (dipakai healthcheck Docker)
+	mux.HandleFunc("GET /ready", cfg.SessionHandler.Ready)
+
 	// Web UI Pairing
 	mux.HandleFunc("GET /", web.ServePairingUI)
 	mux.HandleFunc("GET /login", web.ServePairingUI)
