@@ -21,25 +21,32 @@ var (
 )
 
 type SendMessageUseCase struct {
-	waGateway        repository.WhatsAppGateway
-	defaultRecipient string
+	sessions repository.SessionProvider
 }
 
-func NewSendMessageUseCase(waGateway repository.WhatsAppGateway, defaultRecipient string) *SendMessageUseCase {
-	return &SendMessageUseCase{
-		waGateway:        waGateway,
-		defaultRecipient: defaultRecipient,
-	}
+func NewSendMessageUseCase(sessions repository.SessionProvider) *SendMessageUseCase {
+	return &SendMessageUseCase{sessions: sessions}
 }
 
-func (uc *SendMessageUseCase) SendTextMessage(ctx context.Context, req dto.SendMessageRequest) (*dto.SendMessageResponse, error) {
-	if !uc.waGateway.IsConnected() {
+// connectedSession: sesi WhatsApp milik klien, bila tersambung.
+func (uc *SendMessageUseCase) connectedSession(client *entity.Client) (repository.WhatsAppGateway, error) {
+	gw, ok := uc.sessions.Session(client.ID)
+	if !ok || !gw.IsConnected() {
 		return nil, ErrNotConnected
+	}
+	return gw, nil
+}
+
+// SendTextMessage mengirim lewat nomor WhatsApp milik client.
+func (uc *SendMessageUseCase) SendTextMessage(ctx context.Context, client *entity.Client, req dto.SendMessageRequest) (*dto.SendMessageResponse, error) {
+	waGateway, err := uc.connectedSession(client)
+	if err != nil {
+		return nil, err
 	}
 
 	target := strings.TrimSpace(req.To)
 	if target == "" {
-		target = uc.defaultRecipient
+		target = client.DefaultRecipient
 	}
 
 	if target == "" {
@@ -56,7 +63,7 @@ func (uc *SendMessageUseCase) SendTextMessage(ctx context.Context, req dto.SendM
 		return nil, err
 	}
 
-	msgID, err := uc.waGateway.SendMessage(ctx, msg)
+	msgID, err := waGateway.SendMessage(ctx, msg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to send message via whatsapp: %w", err)
 	}
@@ -69,14 +76,16 @@ func (uc *SendMessageUseCase) SendTextMessage(ctx context.Context, req dto.SendM
 	}, nil
 }
 
-func (uc *SendMessageUseCase) SendMediaMessage(ctx context.Context, req dto.SendMediaRequest) (*dto.SendMessageResponse, error) {
-	if !uc.waGateway.IsConnected() {
-		return nil, ErrNotConnected
+// SendMediaMessage mengirim lewat nomor WhatsApp milik client.
+func (uc *SendMessageUseCase) SendMediaMessage(ctx context.Context, client *entity.Client, req dto.SendMediaRequest) (*dto.SendMessageResponse, error) {
+	waGateway, err := uc.connectedSession(client)
+	if err != nil {
+		return nil, err
 	}
 
 	target := strings.TrimSpace(req.To)
 	if target == "" {
-		target = uc.defaultRecipient
+		target = client.DefaultRecipient
 	}
 
 	if target == "" {
@@ -149,7 +158,7 @@ func (uc *SendMessageUseCase) SendMediaMessage(ctx context.Context, req dto.Send
 		return nil, err
 	}
 
-	msgID, err := uc.waGateway.SendMedia(ctx, msg)
+	msgID, err := waGateway.SendMedia(ctx, msg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to send media via whatsapp: %w", err)
 	}

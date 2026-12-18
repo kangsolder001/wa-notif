@@ -2,7 +2,6 @@ package whatsapp
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"sync"
@@ -12,7 +11,7 @@ import (
 	qrcode "github.com/skip2/go-qrcode"
 	"go.mau.fi/whatsmeow"
 	waProto "go.mau.fi/whatsmeow/proto/waE2E"
-	"go.mau.fi/whatsmeow/store/sqlstore"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	waLog "go.mau.fi/whatsmeow/util/log"
@@ -24,9 +23,20 @@ import (
 
 var _ repository.WhatsAppGateway = (*WhatsmeowAdapter)(nil)
 
+// adapterHooks: callback ke SessionManager. Dipanggil di goroutine sendiri,
+// jadi boleh memblokir.
+type adapterHooks struct {
+	// OnPaired: pairing QR berhasil; jid adalah device JID baru.
+	OnPaired func(jid string)
+	// OnLoggedOut: device dicabut (dari HP atau lewat Logout). Device store
+	// sudah dihapus whatsmeow, jadi sesi perlu device baru untuk pairing ulang.
+	OnLoggedOut func()
+}
+
+// WhatsmeowAdapter adalah satu sesi WhatsApp (satu device).
 type WhatsmeowAdapter struct {
 	client    *whatsmeow.Client
-	container *sqlstore.Container
+	hooks     adapterHooks
 	status    entity.SessionStatus
 	latestQR  string
 	qrMu      sync.RWMutex
@@ -40,26 +50,14 @@ type WhatsmeowAdapter struct {
 	reconnectPaused atomic.Bool
 }
 
-// NewWhatsmeowAdapter memakai db SQLite yang sudah dibuka (lihat package
-// storage); db yang sama juga menyimpan tabel wn_*.
-func NewWhatsmeowAdapter(db *sql.DB, rateLimitSeconds float64, logLevel string) (*WhatsmeowAdapter, error) {
-	wlog := waLog.Stdout("Whatsmeow", logLevel, true)
-
-	container := sqlstore.NewWithDB(db, "sqlite3", wlog)
-	if err := container.Upgrade(context.Background()); err != nil {
-		return nil, fmt.Errorf("failed to upgrade sqlite schema: %w", err)
-	}
-
-	deviceStore, err := container.GetFirstDevice(context.Background())
-	if err != nil {
-		return nil, fmt.Errorf("failed to get whatsapp device store: %w", err)
-	}
-
-	client := whatsmeow.NewClient(deviceStore, wlog)
+// newWhatsmeowAdapter membuat sesi untuk device yang diberikan (device
+// tersimpan, atau container.NewDevice() untuk pairing baru).
+func newWhatsmeowAdapter(device *store.Device, rateLimitSeconds float64, wlog waLog.Logger, hooks adapterHooks) *WhatsmeowAdapter {
+	client := whatsmeow.NewClient(device, wlog)
 
 	adapter := &WhatsmeowAdapter{
 		client:    client,
-		container: container,
+		hooks:     hooks,
 		status:    entity.StatusDisconnected,
 		rateLimit: time.Duration(rateLimitSeconds * float64(time.Second)),
 		logger:    wlog,
@@ -67,7 +65,7 @@ func NewWhatsmeowAdapter(db *sql.DB, rateLimitSeconds float64, logLevel string) 
 
 	client.AddEventHandler(adapter.handleEvent)
 
-	return adapter, nil
+	return adapter
 }
 
 func (a *WhatsmeowAdapter) handleEvent(evt interface{}) {
@@ -80,12 +78,21 @@ func (a *WhatsmeowAdapter) handleEvent(evt interface{}) {
 		a.reconnectPaused.Store(false)
 		a.logger.Infof("WhatsApp connected successfully! JID: %s", a.client.Store.ID.String())
 
+	case *events.PairSuccess:
+		a.logger.Infof("WhatsApp paired: %s", v.ID.String())
+		if a.hooks.OnPaired != nil {
+			go a.hooks.OnPaired(v.ID.String())
+		}
+
 	case *events.LoggedOut:
 		a.qrMu.Lock()
 		a.status = entity.StatusDisconnected
 		a.latestQR = ""
 		a.qrMu.Unlock()
 		a.logger.Warnf("WhatsApp device logged out. Reason: %v", v.Reason)
+		if a.hooks.OnLoggedOut != nil {
+			go a.hooks.OnLoggedOut()
+		}
 
 	case *events.StreamReplaced:
 		a.qrMu.Lock()
@@ -174,14 +181,6 @@ func (a *WhatsmeowAdapter) TryConnect() error {
 // Berhenti mencoba bila sesi dicabut (logout) atau diambil alih instance lain.
 func (a *WhatsmeowAdapter) RunReconnectLoop(ctx context.Context) {
 	superviseConnection(ctx, a, defaultReconnectConfig, a.logger)
-}
-
-// DeviceJID: JID device yang sudah pairing, atau "" bila belum.
-func (a *WhatsmeowAdapter) DeviceJID() string {
-	if a.client.Store.ID == nil {
-		return ""
-	}
-	return a.client.Store.ID.String()
 }
 
 func (a *WhatsmeowAdapter) Disconnect() {
@@ -334,7 +333,8 @@ func (a *WhatsmeowAdapter) SendMedia(ctx context.Context, msg *entity.Message) (
 }
 
 func (a *WhatsmeowAdapter) Logout(ctx context.Context) error {
-	if a.client.Store.ID != nil {
+	wasPaired := a.client.Store.ID != nil
+	if wasPaired {
 		err := a.client.Logout(ctx)
 		if err != nil {
 			return err
@@ -344,5 +344,8 @@ func (a *WhatsmeowAdapter) Logout(ctx context.Context) error {
 	a.status = entity.StatusDisconnected
 	a.latestQR = ""
 	a.qrMu.Unlock()
+	if wasPaired && a.hooks.OnLoggedOut != nil {
+		go a.hooks.OnLoggedOut()
+	}
 	return nil
 }

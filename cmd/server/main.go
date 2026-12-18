@@ -39,7 +39,6 @@ func main() {
 	log := logger.InitLogger(cfg.Log.Level)
 	log.Info("Starting WhatsApp Notification Gateway",
 		"port", cfg.Server.Port,
-		"default_recipient", cfg.WhatsApp.DefaultRecipient,
 		"db_path", cfg.WhatsApp.SessionDBPath,
 	)
 
@@ -55,23 +54,27 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Initialize WhatsApp Adapter (Whatsmeow)
-	waAdapter, err := whatsapp.NewWhatsmeowAdapter(
-		db,
-		cfg.WhatsApp.RateLimitSeconds,
-		cfg.Log.Level,
-	)
+	clientRepo := storage.NewClientRepo(db)
+	tokenRepo := storage.NewTokenRepo(db)
+
+	// 4. Session manager: satu sesi whatsmeow per klien
+	sessions, err := whatsapp.NewSessionManager(db, cfg.WhatsApp.RateLimitSeconds, cfg.Log.Level)
 	if err != nil {
-		log.Error("Failed to initialize WhatsApp adapter", "error", err)
+		log.Error("Failed to initialize WhatsApp session manager", "error", err)
+		os.Exit(1)
+	}
+	firstDevice, err := sessions.FirstDeviceJID(context.Background())
+	if err != nil {
+		log.Error("Failed to read stored WhatsApp devices", "error", err)
 		os.Exit(1)
 	}
 
 	// Migrasi instalasi satu sesi menjadi klien "default"
-	bootstrapUC := usecase.NewBootstrapUseCase(storage.NewClientRepo(db), storage.NewTokenRepo(db))
+	bootstrapUC := usecase.NewBootstrapUseCase(clientRepo, tokenRepo)
 	boot, err := bootstrapUC.EnsureDefaultClient(context.Background(), usecase.LegacyConfig{
 		BearerToken:      cfg.Auth.BearerToken,
 		DefaultRecipient: cfg.WhatsApp.DefaultRecipient,
-		DeviceJID:        waAdapter.DeviceJID(),
+		DeviceJID:        firstDevice,
 	})
 	if err != nil {
 		log.Error("Failed to bootstrap default client", "error", err)
@@ -83,24 +86,39 @@ func main() {
 	if boot.LegacyTokenIgnored {
 		log.Warn("auth.bearer_token in config is not an active token and is ignored; tokens are managed in the database after the first migration")
 	}
-
-	// 4. Start WhatsApp background connection
-	if err := waAdapter.Connect(context.Background()); err != nil {
-		log.Warn("WhatsApp initial connect failed, reconnect loop will retry", "error", err)
+	if !boot.DefaultHasToken {
+		log.Warn("Client \"default\" has no active API token: API requests for it are rejected with 401")
 	}
-	reconnectCtx, stopReconnect := context.WithCancel(context.Background())
-	defer stopReconnect()
-	go waAdapter.RunReconnectLoop(reconnectCtx)
+
+	// Simpan JID device ke klien setelah pairing QR berhasil
+	sessions.OnPaired(func(clientID, jid string) {
+		if err := clientRepo.UpdateJID(context.Background(), clientID, jid); err != nil {
+			log.Error("Failed to store paired device for client", "client", clientID, "jid", jid, "error", err)
+			return
+		}
+		log.Info("Client paired", "client", clientID)
+	})
+
+	clients, err := clientRepo.List(context.Background())
+	if err != nil {
+		log.Error("Failed to load clients", "error", err)
+		os.Exit(1)
+	}
+	sessionsCtx, stopSessions := context.WithCancel(context.Background())
+	defer stopSessions()
+	sessions.Start(sessionsCtx, clients)
+	log.Info("WhatsApp sessions started", "clients", len(clients))
 
 	// 5. Initialize Use Cases
-	sendMsgUC := usecase.NewSendMessageUseCase(waAdapter, cfg.WhatsApp.DefaultRecipient)
-	sessionUC := usecase.NewSessionUseCase(waAdapter)
+	sendMsgUC := usecase.NewSendMessageUseCase(sessions)
+	sessionUC := usecase.NewSessionUseCase(sessions)
+	authUC := usecase.NewAuthUseCase(clientRepo, tokenRepo)
 
 	// 6. Initialize HTTP Handlers & Middlewares
 	msgHandler := handler.NewMessageHandler(sendMsgUC)
 	sessionHandler := handler.NewSessionHandler(sessionUC)
 	openapiHandler := handler.NewOpenAPIHandler()
-	authMiddleware := middleware.NewAuthMiddleware(cfg.Auth.BearerToken)
+	authMiddleware := middleware.NewAuthMiddleware(authUC)
 
 	// 7. Initialize Router
 	router := httpAdapter.NewRouter(httpAdapter.RouterConfig{
@@ -145,8 +163,8 @@ func main() {
 		log.Error("HTTP server forced to shutdown", "error", err)
 	}
 
-	stopReconnect()
-	waAdapter.Disconnect()
+	stopSessions()
+	sessions.StopAll()
 	log.Info("WhatsApp service stopped cleanly. Bye!")
 }
 

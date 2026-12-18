@@ -139,8 +139,8 @@
     "/api/v1/session/status": {
       "get": {
         "summary": "Get Session & Connection Status",
-        "description": "Returns current WhatsApp connection state and device JID.",
-        "security": [{ "BearerAuth": [] }],
+        "description": "Returns the WhatsApp connection state and device JID of client `default` (public, used by the pairing page).",
+        "security": [],
         "responses": {
           "200": { "description": "Connection status returned" }
         }
@@ -149,8 +149,8 @@
     "/api/v1/session/qr": {
       "get": {
         "summary": "Get Pairing QR Code",
-        "description": "Returns raw QR code string and base64 PNG data URL for scanning.",
-        "security": [{ "BearerAuth": [] }],
+        "description": "Returns raw QR code string and base64 PNG data URL for pairing client `default` (public, used by the pairing page).",
+        "security": [],
         "responses": {
           "200": { "description": "QR code payload" }
         }
@@ -178,10 +178,10 @@
     "/ready": {
       "get": {
         "summary": "Readiness Check",
-        "description": "Returns 200 only when the WhatsApp session is connected; 503 otherwise (e.g. DISCONNECTED or PAIRING). Used by the Docker healthcheck (`wa-notif healthcheck`).",
+        "description": "Returns 200 only when every client's WhatsApp session is connected; 503 otherwise (e.g. a session DISCONNECTED or PAIRING). Body lists the status per client id. Used by the Docker healthcheck (`wa-notif healthcheck`).",
         "responses": {
-          "200": { "description": "WhatsApp session connected: {\"status\":\"UP\",\"whatsapp\":\"CONNECTED\"}" },
-          "503": { "description": "WhatsApp session not connected: {\"status\":\"DOWN\",\"whatsapp\":\"DISCONNECTED\"}" }
+          "200": { "description": "All sessions connected: {\"status\":\"UP\",\"sessions\":{\"default\":\"CONNECTED\"}}" },
+          "503": { "description": "A session is not connected: {\"status\":\"DOWN\",\"sessions\":{\"default\":\"CONNECTED\",\"photo\":\"DISCONNECTED\"}}" }
         }
       }
     }

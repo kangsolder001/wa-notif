@@ -91,6 +91,14 @@ Konfigurasi disimpan dalam format JSON:
 }
 ```
 
+### Klien & token API
+
+Service mendukung banyak klien (lihat `docs/design/multi-session.md`); tiap klien punya nomor WhatsApp dan token API sendiri, dan token menentukan nomor pengirim. Data klien dan token disimpan di database SQLite yang sama dengan sesi (`session_db_path`), token hanya sebagai hash.
+
+- Saat pertama kali start, instalasi lama dimigrasi menjadi klien `default`: device yang sudah pairing, `whatsapp.default_recipient`, dan `auth.bearer_token` (diimpor sebagai token tanpa kedaluwarsa). Klien lama tetap memakai token yang sama tanpa perubahan.
+- Setelah migrasi, `auth.bearer_token` **tidak dibaca lagi**: mengubahnya di config tidak berpengaruh (ada peringatan di log). `whatsapp.default_recipient` tetap disamakan ke klien `default` di setiap start.
+- Tidak ada lagi mode tanpa token: bila `bearer_token` kosong saat migrasi, request API ditolak `401`.
+
 ---
 
 ## 🐳 Cara Deploy dengan Docker Compose
@@ -167,18 +175,18 @@ docker compose logs -f
 
 ## 📡 Daftar Endpoint API
 
-Semua endpoint private memerlukan header `Authorization: Bearer <bearer_token>`.
+Semua endpoint private memerlukan header `Authorization: Bearer <token klien>`. Pesan dikirim lewat nomor WhatsApp milik klien pemilik token.
 
 | Method | Endpoint | Deskripsi | Auth |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/login` atau `/` | Web UI untuk scan QR Code & cek status | Public |
 | `GET` | `/health` | Liveness: proses HTTP hidup (selalu `UP`) | Public |
-| `GET` | `/ready` | Readiness: `200` bila sesi WhatsApp tersambung, `503` bila tidak | Public |
+| `GET` | `/ready` | Readiness: `200` bila semua sesi WhatsApp tersambung, `503` bila ada yang tidak; body memuat status per klien | Public |
 | `GET` | `/docs` | Swagger / Interactive API Documentation | Public |
 | `GET` | `/openapi.json` | OpenAPI 3.0 JSON Specification | Public |
-| `GET` | `/api/v1/session/status` | Cek status koneksi WA & device info | Bearer Token |
-| `GET` | `/api/v1/session/qr` | Ambil QR Code data & Base64 PNG | Bearer Token |
-| `POST` | `/api/v1/session/logout` | Logout / Putuskan tautan akun WhatsApp | Bearer Token |
+| `GET` | `/api/v1/session/status` | Cek status koneksi WA & device info klien `default` | Public |
+| `GET` | `/api/v1/session/qr` | Ambil QR Code data & Base64 PNG klien `default` | Public |
+| `POST` | `/api/v1/session/logout` | Logout / Putuskan tautan akun WhatsApp milik pemilik token | Bearer Token |
 | `POST` | `/api/v1/messages/send` | Kirim pesan teks | Bearer Token |
 | `POST` | `/api/v1/messages/send-media` | Kirim file media/dokumen via Base64/URL | Bearer Token |
 

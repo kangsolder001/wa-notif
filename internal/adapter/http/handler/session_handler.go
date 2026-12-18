@@ -3,6 +3,8 @@ package handler
 import (
 	"encoding/json"
 	"net/http"
+
+	"wa-notif/internal/domain/entity"
 	"wa-notif/internal/usecase"
 	"wa-notif/internal/usecase/dto"
 )
@@ -17,9 +19,10 @@ func NewSessionHandler(sessionUC *usecase.SessionUseCase) *SessionHandler {
 	}
 }
 
+// GetStatus (publik): status sesi klien default, untuk halaman pairing lama.
 func (h *SessionHandler) GetStatus(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	status := h.sessionUC.GetStatus()
+	status := h.sessionUC.GetStatus(entity.DefaultClientID)
 
 	_ = json.NewEncoder(w).Encode(dto.APIResponse{
 		Success: true,
@@ -27,27 +30,29 @@ func (h *SessionHandler) GetStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// Ready adalah readiness probe: 200 hanya bila sesi WhatsApp tersambung,
-// selain itu 503. Berbeda dengan /health yang hanya menandakan proses hidup.
+// Ready adalah readiness probe: 200 hanya bila semua sesi WhatsApp
+// tersambung, selain itu 503. Body memuat status per klien (tanpa nomor).
+// Berbeda dengan /health yang hanya menandakan proses hidup.
 func (h *SessionHandler) Ready(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	status := h.sessionUC.GetStatus()
+	ready, statuses := h.sessionUC.Readiness()
 
 	body := map[string]interface{}{
 		"status":   "UP",
-		"whatsapp": status.Status,
+		"sessions": statuses,
 	}
-	if !status.Connected {
+	if !ready {
 		body["status"] = "DOWN"
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}
 	_ = json.NewEncoder(w).Encode(body)
 }
 
+// GetQRCode (publik): QR pairing klien default, untuk halaman pairing lama.
 func (h *SessionHandler) GetQRCode(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 
-	qrRes, err := h.sessionUC.GetQRCode()
+	qrRes, err := h.sessionUC.GetQRCode(entity.DefaultClientID)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		_ = json.NewEncoder(w).Encode(dto.APIResponse{
@@ -66,10 +71,15 @@ func (h *SessionHandler) GetQRCode(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// Logout memutus tautan device milik klien pemilik token.
 func (h *SessionHandler) Logout(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 
-	err := h.sessionUC.Logout(r.Context())
+	client, ok := requireClient(w, r)
+	if !ok {
+		return
+	}
+	err := h.sessionUC.Logout(r.Context(), client.ID)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		_ = json.NewEncoder(w).Encode(dto.APIResponse{

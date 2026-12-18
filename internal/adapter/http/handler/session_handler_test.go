@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"wa-notif/internal/domain/entity"
+	"wa-notif/internal/domain/repository"
 	"wa-notif/internal/usecase"
 )
 
@@ -32,30 +33,48 @@ func (g *fakeGateway) SendMedia(context.Context, *entity.Message) (string, error
 }
 func (g *fakeGateway) Logout(context.Context) error { return nil }
 
+type fakeSessions map[string]*fakeGateway
+
+func (s fakeSessions) Session(id string) (repository.WhatsAppGateway, bool) {
+	g, ok := s[id]
+	return g, ok
+}
+
+func (s fakeSessions) SessionIDs() []string {
+	var ids []string
+	for id := range s {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
 func TestReady(t *testing.T) {
 	tests := []struct {
-		connected  bool
+		name       string
+		sessions   fakeSessions
 		wantCode   int
 		wantStatus string
-		wantWA     string
 	}{
-		{connected: true, wantCode: http.StatusOK, wantStatus: "UP", wantWA: "CONNECTED"},
-		{connected: false, wantCode: http.StatusServiceUnavailable, wantStatus: "DOWN", wantWA: "DISCONNECTED"},
+		{"all connected", fakeSessions{"default": {true}, "photo": {true}}, http.StatusOK, "UP"},
+		{"one disconnected", fakeSessions{"default": {true}, "photo": {false}}, http.StatusServiceUnavailable, "DOWN"},
 	}
 	for _, tt := range tests {
-		h := NewSessionHandler(usecase.NewSessionUseCase(&fakeGateway{connected: tt.connected}))
+		h := NewSessionHandler(usecase.NewSessionUseCase(tt.sessions))
 		rec := httptest.NewRecorder()
 		h.Ready(rec, httptest.NewRequest(http.MethodGet, "/ready", nil))
 
 		if rec.Code != tt.wantCode {
-			t.Errorf("connected=%v: want code %d, got %d", tt.connected, tt.wantCode, rec.Code)
+			t.Errorf("%s: want code %d, got %d", tt.name, tt.wantCode, rec.Code)
 		}
-		var body map[string]string
+		var body struct {
+			Status   string            `json:"status"`
+			Sessions map[string]string `json:"sessions"`
+		}
 		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 			t.Fatalf("decode body: %v", err)
 		}
-		if body["status"] != tt.wantStatus || body["whatsapp"] != tt.wantWA {
-			t.Errorf("connected=%v: unexpected body %v", tt.connected, body)
+		if body.Status != tt.wantStatus || len(body.Sessions) != len(tt.sessions) {
+			t.Errorf("%s: unexpected body %+v", tt.name, body)
 		}
 	}
 }
